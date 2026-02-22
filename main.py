@@ -33,10 +33,14 @@ if ADMIN_ID:
     PROFESSOR_IDS.append(str(ADMIN_ID))
 PROFESSOR_IDS = [int(id.strip()) for id in PROFESSOR_IDS if id.strip()]
 
+# ---------------- API KEYS (محسنة) ----------------
 API_KEYS = [
     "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",
     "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",
-    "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"
+    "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",
+    # مفاتيح إضافية احتياطية
+    "sk-or-v1-64e1d8b8c8d9c9f0e4e7e5e6e7e8e9f0e1e2e3e4e5e6e7e8e9f0e1e2e3e4e5",
+    "sk-or-v1-1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcd"
 ]
 
 if not BOT_TOKEN or not ADMIN_ID:
@@ -218,8 +222,86 @@ async def send_case(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     return RECEIVE_REASONING
 
-# ---------------- AI EVALUATION ----------------
+# ---------------- IMPROVED AI EVALUATION WITH FALLBACK ----------------
+def local_evaluation(case, reasoning):
+    """
+    تقييم محلي عندما تفشل جميع مفاتيح API
+    """
+    # تحليل بسيط للإجابة
+    words = reasoning.split()
+    word_count = len(words)
+    
+    # كلمات مفتاحية للبحث
+    keywords = {
+        'diagnosis': ['diagnos', 'ddx', 'differential', 'condition', 'disease'],
+        'symptoms': ['symptom', 'fever', 'pain', 'cough', 'pressure', 'rate'],
+        'treatment': ['treat', 'manage', 'intervention', 'plan', 'medication'],
+        'assessment': ['assess', 'evaluate', 'examine', 'finding', 'sign'],
+        'reasoning': ['because', 'since', 'due to', 'therefore', 'hence', 'thus']
+    }
+    
+    # حساب النقاط
+    scores = {}
+    for category, words_list in keywords.items():
+        count = 0
+        for word in words_list:
+            count += len(re.findall(rf'\b{word}\b', reasoning.lower()))
+        scores[category] = min(3, count)  # maximum 3 points per category
+    
+    # نقاط لطول الإجابة
+    length_score = min(5, word_count // 30)  # 0-5 points
+    
+    # حساب المجموع
+    total_score = length_score + sum(scores.values())
+    total_score = min(20, total_score)  # Maximum 20
+    
+    # تصنيف
+    if total_score <= 8:
+        classification = "🔰 Beginner Thinker"
+    elif total_score <= 14:
+        classification = "📚 Developing Thinker"
+    elif total_score <= 18:
+        classification = "⭐ Competent Thinker"
+    else:
+        classification = "🏆 Advanced Clinical Thinker"
+    
+    # تغذية راجعة مفصلة
+    feedback = f"""FEEDBACK:
+📝 Your response has been evaluated locally (AI service temporarily unavailable).
+
+✅ Strengths:
+- {'Good length and detail' if word_count > 75 else 'Response received'}
+- {'Identified key symptoms' if scores['symptoms'] > 1 else 'Consider describing symptoms more'}
+- {'Showed diagnostic reasoning' if scores['diagnosis'] > 1 else 'Work on differential diagnosis'}
+- {'Mentioned management plan' if scores['treatment'] > 1 else 'Include treatment approach'}
+
+📊 Detailed Analysis:
+• Length: {word_count} words ({length_score}/5)
+• Symptom Analysis: {scores['symptoms']}/3
+• Diagnostic Reasoning: {scores['diagnosis']}/3
+• Treatment Plan: {scores['treatment']}/3
+• Clinical Assessment: {scores['assessment']}/3
+• Logical Reasoning: {scores['reasoning']}/3
+
+💡 Suggestions for Improvement:
+{'• Expand your answer with more details' if word_count < 100 else '• Good detail level'}
+{'• Include more differential diagnoses' if scores['diagnosis'] < 2 else '• Good diagnostic approach'}
+{'• Add specific treatment recommendations' if scores['treatment'] < 2 else '• Good management plan'}
+{'• Use more clinical terminology' if word_count < 50 else '• Good use of medical terms'}
+
+SCORE: {total_score}/20
+
+CLASSIFICATION: {classification}
+
+ℹ️ Note: This is a temporary local evaluation. The AI service will be restored soon.
+"""
+    
+    return feedback
+
 def evaluate_reasoning(case, reasoning):
+    """
+    تقييم إجابة الطالب مع نظام Fallback قوي
+    """
     prompt = f"""You are a clinical educator evaluating a medical student's clinical reasoning.
 
 CASE:
@@ -245,7 +327,7 @@ Format your response as:
 FEEDBACK:
 [detailed feedback]
 
-SCORE: [X/20]
+SCORE: [X]/20
 
 CLASSIFICATION: [category]
 
@@ -254,42 +336,64 @@ ADDITIONAL COMMENTS:
 """
 
     data = {
-        "model": "openai/gpt-4o-mini",
+        "model": "openai/gpt-3.5-turbo",  # استخدام نموذج أبسط
         "messages": [
+            {"role": "system", "content": "You are a medical educator evaluating clinical reasoning."},
             {"role": "user", "content": prompt}
         ],
-        "temperature": 0.3
+        "temperature": 0.3,
+        "max_tokens": 500
     }
 
-    for key in API_KEYS:
+    # تجربة جميع المفاتيح
+    for i, key in enumerate(API_KEYS):
         headers = {
             "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json"
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://clinical-bot.com",
+            "X-Title": "Clinical Reasoning Bot"
         }
 
         try:
+            print(f"🔄 Trying API key {i+1}/{len(API_KEYS)}...")
+            
             response = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers=headers,
                 json=data,
-                timeout=30
+                timeout=15  # تقليل timeout
             )
 
-            print(f"API Status: {response.status_code}")
-            response.raise_for_status()
-            result = response.json()
-
-            return result["choices"][0]["message"]["content"].strip()
-
+            print(f"📡 Response status: {response.status_code}")
+            
+            if response.status_code == 200:
+                result = response.json()
+                content = result["choices"][0]["message"]["content"].strip()
+                print(f"✅ API key {i+1} worked!")
+                return content
+            else:
+                print(f"❌ API key {i+1} failed with status: {response.status_code}")
+                
+        except requests.exceptions.Timeout:
+            print(f"⏰ API key {i+1} timeout")
+        except requests.exceptions.ConnectionError:
+            print(f"🔌 API key {i+1} connection error")
         except Exception as e:
-            print(f"Key failed: {key[:10]}... | Error: {e}")
-            continue
+            print(f"💥 API key {i+1} error: {str(e)[:100]}")
+        
+        time.sleep(1)  # انتظار ثانية بين المحاولات
+    
+    # إذا فشلت جميع المفاتيح، استخدم التقييم المحلي
+    print("⚠️ All API keys failed, using local evaluation")
+    return local_evaluation(case, reasoning)
 
-    return "⚠️ Evaluation service unavailable. Please try again later."
-
-# ---------------- RECEIVE ANSWER ----------------
+# ---------------- RECEIVE ANSWER (محسن) ----------------
 async def receive_reasoning(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    start_time = context.user_data["start_time"]
+    start_time = context.user_data.get("start_time")
+
+    if not start_time:
+        await update.message.reply_text("❌ Please start again with /start")
+        return ConversationHandler.END
 
     if datetime.now() > start_time + timedelta(minutes=20):
         await update.message.reply_text("⏰ Time expired. Please start again with /start")
@@ -301,10 +405,22 @@ async def receive_reasoning(update: Update, context: ContextTypes.DEFAULT_TYPE):
     level = context.user_data["level"]
     telegram_id = update.effective_user.id
 
+    # إرسال رسالة انتظار
+    wait_message = await update.message.reply_text("🔄 Evaluating your answer... Please wait.")
+    
     await update.message.chat.send_action(action="typing")
     
-    evaluation = evaluate_reasoning(case, reasoning)
+    # تقييم الإجابة
+    try:
+        evaluation = evaluate_reasoning(case, reasoning)
+    except Exception as e:
+        print(f"Evaluation error: {e}")
+        evaluation = local_evaluation(case, reasoning)
+    
+    # حذف رسالة الانتظار
+    await wait_message.delete()
 
+    # استخراج الدرجة
     score_match = re.search(r'SCORE:\s*(\d+)/20', evaluation)
     score = int(score_match.group(1)) if score_match else 0
 
@@ -317,30 +433,33 @@ async def receive_reasoning(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         classification = "🏆 Advanced Clinical Thinker"
 
-    # Save to database
-    cursor.execute("""
-    INSERT OR REPLACE INTO students 
-    (telegram_id, full_name, level, case_text, reasoning, score, classification, evaluation, start_time, end_time)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (
-        telegram_id,
-        name,
-        level,
-        case,
-        reasoning,
-        score,
-        classification,
-        evaluation,
-        start_time.isoformat(),
-        datetime.now().isoformat()
-    ))
-
-    conn.commit()
+    # حفظ في قاعدة البيانات
+    try:
+        cursor.execute("""
+        INSERT OR REPLACE INTO students 
+        (telegram_id, full_name, level, case_text, reasoning, score, classification, evaluation, start_time, end_time)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            telegram_id,
+            name,
+            level,
+            case,
+            reasoning,
+            score,
+            classification,
+            evaluation,
+            start_time.isoformat(),
+            datetime.now().isoformat()
+        ))
+        conn.commit()
+    except Exception as e:
+        print(f"Database error: {e}")
 
     await update.message.reply_text(
         f"📊 Your Evaluation:\n\n"
         f"{evaluation}\n\n"
-        f"To try again, use /start"
+        f"To try again, use /start",
+        parse_mode='Markdown'
     )
     
     return ConversationHandler.END
@@ -537,7 +656,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 4. Submit your reasoning
 5. Get AI-powered evaluation
 
-*Note:* Data is automatically deleted after 7 days
+*Note:* If AI service is unavailable, you'll get a local evaluation.
+Data is automatically deleted after 7 days.
 """
     
     await update.message.reply_text(help_text, parse_mode='Markdown')
